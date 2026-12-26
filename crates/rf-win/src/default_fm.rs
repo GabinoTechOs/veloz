@@ -401,7 +401,11 @@ mod tests {
         // the open verb lost while the explore verb is ours: written again whole (issue 97)
         let _ = base.remove_tree(r"Folder\shell\open\command");
         assert!(!is_enabled(&root));
-        assert!(heal(&std::env::current_exe().unwrap().display().to_string(), &root));
+        // (a file named like the app: this test's own exe is under the checkout's folder, which need not be called "rustyfiles")
+        let fake = std::env::temp_dir().join(format!("rustyfiles-verb-{}.exe", std::process::id()));
+        std::fs::write(&fake, b"x").unwrap();
+        assert!(heal(&fake.display().to_string(), &root));
+        let _ = std::fs::remove_file(&fake);
         assert!(is_enabled(&root));
         disable(&root).unwrap();
         assert!(!is_enabled(&root));
