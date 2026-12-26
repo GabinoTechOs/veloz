@@ -4,10 +4,26 @@
 
 Veloz es una versión modificada de **[rustyfiles](https://github.com/gelenmedya/rustyfiles) 1.3.4, creado por Özer Güzel (gelenmedya)**. Casi todo el código viene de ese proyecto; aquí están nuestros cambios. No es un proyecto oficial de rustyfiles ni está respaldado por su autor. Si te resulta útil, [apoya también al original](https://github.com/sponsors/gelenmedya).
 
+## 4,7 veces más rápido que rustyfiles copiando archivos pequeños en un disco duro
+
+Copiar 20.000 archivos de 4 KB, en 200 carpetas, dentro del mismo disco duro mecánico:
+
+| Programa | Tiempo (mediana) | Todas las pruebas |
+|---|---|---|
+| **Veloz** | **14,3 s** | 12,1 · 14,3 · 14,4 s |
+| robocopy (`/MT:1`) | 15,4 s | 2 pruebas |
+| rustyfiles 1.3.4 | 67,0 s | 64,5 · 67,0 · 69,1 s |
+
+**Por qué:** rustyfiles reparte los archivos entre carpetas, lo que ayuda en un SSD pero obliga a un disco mecánico a saltar de un sitio a otro. Veloz copia carpeta por carpeta cuando usa un solo hilo.
+
+**Cómo lo medimos:** los dos motores compilados igual, con el orden alternado y el origen fuera de la memoria caché antes de cada prueba. Disco Seagate ST1000DM010 de 1 TB, Ryzen 7 5800X, 32 GB de RAM y Windows 11.
+
+**Dónde no esperamos diferencia:** en un SSD, Veloz copia con varios hilos y el mismo orden que rustyfiles; no lo hemos medido. Los movimientos entre discos sí pueden tardar más que en rustyfiles, porque Veloz espera a que la copia esté escrita. Es una sola máquina y un solo tipo de copia; en la tuya puede variar.
+
 ## Qué cambia frente a rustyfiles 1.3.4
 
 - **Movimientos entre discos protegidos contra cortes de luz.** Los originales se borran solo cuando la copia está escrita en el disco, no solo en la memoria de Windows. Si un movimiento se interrumpe, al reanudarlo se compara el contenido de lo ya copiado.
-- **Copias más rápidas en discos mecánicos.** Con un solo hilo copia carpeta por carpeta. En nuestro equipo, 20.000 archivos pequeños en el mismo disco duro pasaron de 67 s a 14 s (mediana de 3 pruebas; robocopy, 15 s).
+- **Copias de archivos pequeños 4,7 veces más rápidas en un disco duro**, según la prueba de arriba.
 - **Comprobación por tamaño y fecha activada** de forma predeterminada en todas las copias.
 - **Sin actualizaciones automáticas.** Las del proyecto original reemplazarían a Veloz.
 - **El arranque con Windows sigue al programa** si mueves su carpeta.
@@ -48,6 +64,6 @@ Abre `current\rustyfiles.exe`. El ejecutable conserva ese nombre porque el códi
 
 Veloz is a modified version of **[rustyfiles](https://github.com/gelenmedya/rustyfiles) 1.3.4 by Özer Güzel (gelenmedya)**, a Windows 11 file manager written in Rust. Most of the code comes from the original project. This is not an official rustyfiles project and its author does not endorse it.
 
-Changes: moves between drives delete the sources only after the copies are written to the disk, and a resumed move compares contents; single-threaded copies go folder by folder (20,000 small files on one hard disk: 67 s before, 14 s after, on our PC); copies are checked by size and date by default; upstream auto-updates are off; start-up follows a moved folder; own name, icon and data folder.
+Changes: moves between drives delete the sources only after the copies are written to the disk, and a resumed move compares contents; single-threaded copies go folder by folder, **4.7× faster on a hard disk** (20,000 files of 4 KB on the same drive: 67.0 s with rustyfiles, 14.3 s with Veloz, medians of 3 runs on one PC; no difference expected on SSDs, not measured); copies are checked by size and date by default; upstream auto-updates are off; start-up follows a moved folder; own name, icon and data folder.
 
 Build with the command above. MIT licensed, like the original.
