@@ -345,8 +345,8 @@ pub fn acquire(message: &str) -> Role {
 /// receives from, the user's.
 pub fn instance_name() -> String {
     match std::env::var("RUSTYFILES_INSTANCE") {
-        Ok(n) if !n.is_empty() => format!("rustyfiles-{n}"),
-        _ => "rustyfiles".to_string(),
+        Ok(n) if !n.is_empty() => format!("veloz-{n}"),
+        _ => "veloz".to_string(),
     }
 }
 

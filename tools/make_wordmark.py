@@ -18,7 +18,7 @@ from fontTools.ttLib import TTFont
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "crates" / "rf-app" / "assets"
 FONT = ASSETS / "fonts" / "BricolageGrotesque96pt-SemiBold.otf"
-INK, EMBER = "#f2f0ec", "#ff6a1a"
+INK, EMBER = "#f2f0ec", "#7b7bff"
 
 LOGO_SIZE = 1000.0  # the logo is drawn in a square this big
 TEXT_SIZE = 640.0  # the name's font size, in the same units
@@ -49,7 +49,7 @@ def main():
     baseline = LOGO_SIZE * 0.80
     x = LOGO_SIZE + GAP
     parts = []
-    for word, colour in (("rusty", INK), ("files", EMBER)):
+    for word, colour in (("vel", INK), ("oz", EMBER)):
         pen = SVGPathPen(glyphs)
         for gid, adv, xo, yo in shape(data, word):
             # font units have y up; the SVG has y down

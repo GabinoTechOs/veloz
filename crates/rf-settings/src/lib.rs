@@ -2519,7 +2519,7 @@ impl Default for Settings {
             show_perf_info: false,
             notify_long_ops: true,
             sound_long_ops: false,
-            auto_update: true,
+            auto_update: false, // Veloz: no updates from upstream
             beta_updates: UpdateChannel::Stable,
             dismissed_update: None,
             show_whats_new: true,
@@ -2726,7 +2726,7 @@ impl Default for Settings {
             fast_file_ops: true,
             copy_disk_kinds: Default::default(),
             fast_recycle: true,
-            copy_verify: CopyVerify::Off,
+            copy_verify: CopyVerify::Quick, // Veloz: every copy is checked (size and date) by default
             paste_image_format: PasteImageFormat::Png,
             wsl_drop_zone: false,
             copy_speed_limit: 0,
@@ -3634,7 +3634,7 @@ pub fn local_data_dir() -> Option<std::path::PathBuf> {
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::data_local_dir().map(|d| d.join("rustyfiles"))
+    dirs::data_local_dir().map(|d| d.join("veloz"))
 }
 
 /// `%APPDATA%\rustyfiles`, or `RUSTYFILES_CONFIG_DIR` when set (portable use, tests).
@@ -3646,5 +3646,5 @@ pub fn app_dir() -> Option<std::path::PathBuf> {
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::config_dir().map(|d| d.join("rustyfiles"))
+    dirs::config_dir().map(|d| d.join("veloz"))
 }

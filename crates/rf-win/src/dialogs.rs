@@ -100,6 +100,14 @@ pub fn set_start_with_windows(exe: &Path, on: bool) -> windows::core::Result<()>
     run
 }
 
+/// Veloz: while "start with Windows" is on and the program it names is gone (the portable folder was moved), it is pointed at `exe`.
+/// An entry whose program is still there is another copy's and stays. True when it was changed.
+pub fn heal_start_with_windows(exe: &Path) -> bool {
+    let Ok(command) = windows_registry::CURRENT_USER.open(RUN_KEY).and_then(|k| k.get_string(RUN_VALUE)) else { return false };
+    let named = command.trim_start_matches('"').split('"').next().unwrap_or_default();
+    !named.is_empty() && !Path::new(named).exists() && set_start_with_windows(exe, true).is_ok()
+}
+
 /// The sign-in task's name: one per user (the root folder of the Task Scheduler is shared by every account of the PC).
 fn sign_in_task_name() -> String {
     format!("rustyfiles start ({})", std::env::var("USERNAME").unwrap_or_default())

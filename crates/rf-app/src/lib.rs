@@ -1557,6 +1557,10 @@ pub fn main() {
                 if rf_win::default_fm::heal(&me.display().to_string(), rf_win::default_fm::CLASSES) {
                     log::warn!("default file manager re-registered to {}", me.display());
                 }
+                #[cfg(windows)]
+                if rf_win::dialogs::heal_start_with_windows(&me) {
+                    log::warn!("start with Windows re-registered to {}", me.display());
+                }
                 if rf_win::default_fm::add_archives(&me.display().to_string(), rf_win::default_fm::CLASSES) {
                     log::warn!("default file manager: archive registration updated");
                 }
@@ -1679,7 +1683,7 @@ pub fn main() {
             if !background_start && !no_window {
                 crate::i18n::set(settings::Settings::load().language);
                 rf_win::single_instance::notice(
-                    "rustyfiles",
+                    "Veloz",
                     t!("rustyfiles zaten yönetici olarak çalışıyor ve normal açılan bir rustyfiles ona ulaşamıyor. O pencereyi kullanın ya da onu kapatıp rustyfiles'ı yeniden açın."),
                 );
             }

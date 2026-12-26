@@ -37,7 +37,7 @@ fn locales() {
     let mut out = String::from("pub static LOCALES: &[(&str, &[u8])] = &[\n");
     for (code, path) in &found {
         use std::io::Write as _;
-        let json = std::fs::read(path).expect("read a locale file");
+        let json = veloz_name(&std::fs::read_to_string(path).expect("read a locale file")).into_bytes();
         let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         enc.write_all(&json).expect("deflate a locale file");
         let packed = out_dir.join(format!("{code}.json.deflate"));
@@ -47,4 +47,19 @@ fn locales() {
     out += "];\n";
     let dest = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("locales.rs");
     std::fs::write(dest, out).expect("write locales.rs");
+}
+
+/// Veloz: the program's name in the translations. The lines about the original project (its GitHub page, site, donations) and file names
+/// keep "rustyfiles"; the ids on the left of each line are never touched.
+fn veloz_name(json: &str) -> String {
+    let about_the_original = |t: &str| ["GitHub", "http", "rustyfiles.com", "café", "coffee", "Discord"].iter().any(|w| t.contains(w));
+    json.split_inclusive('\n')
+        .map(|line| match line.split_once("\": \"") {
+            Some((id, text)) if !about_the_original(text) => {
+                let named = text.replace("rustyfiles", "Veloz").replace("Veloz.exe", "rustyfiles.exe").replace("Veloz_", "rustyfiles_").replace("Veloz-", "rustyfiles-").replace("Veloz --", "rustyfiles --");
+                format!("{id}\": \"{named}")
+            }
+            _ => line.to_string(),
+        })
+        .collect()
 }
