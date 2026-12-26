@@ -5,7 +5,8 @@
 //! or keep both).
 //!
 //! * Moves on one volume are renames (instant); onto another volume a copy, after which each
-//!   source file is deleted only once its copy checks out.
+//!   source file is deleted only once its copy checks out and is on the disk itself, not just in
+//!   Windows' cache ([`flush_copies`]): a power cut right after the move can't cost the file (Veloz).
 //! * "Replace" copies to a temporary name first and swaps it in at the end, so a failed or
 //!   cancelled copy never costs the file that was there.
 //! * Small files are spread over folders: threads writing into the same folder wait on its
@@ -466,8 +467,13 @@ fn plan(sources: &[PathBuf], dest_dir: &Path, rename: bool, names: &Names) -> Pl
     p
 }
 
-/// Big files first, then the rest taken from each folder in turn.
-fn order(jobs: Vec<Job>) -> Vec<Job> {
+/// With several threads (`spread`): big files first, then the rest taken from each folder in turn. With one thread (a spinning disk or
+/// a stick) the jobs stay in the order they were listed, folder by folder: nobody waits on a folder's lock there, and hopping between
+/// folders for every small file only makes the head seek (Veloz).
+fn order(jobs: Vec<Job>, spread: bool) -> Vec<Job> {
+    if !spread {
+        return jobs;
+    }
     let (mut big, small): (Vec<Job>, Vec<Job>) = jobs.into_iter().partition(|j| j.size >= BIG);
     big.sort_by_key(|j| std::cmp::Reverse(j.size));
     let mut folders: Vec<std::collections::VecDeque<Job>> = Vec::new();
@@ -754,6 +760,9 @@ pub struct Outcome {
     pub whole: Vec<PathBuf>,
     copied: Vec<(PathBuf, PathBuf)>,
     src_dirs: Vec<PathBuf>,
+    /// Sources whose copy was made before a crash or a power cut ([`resume`]): its size and date can be right while its bytes never
+    /// reached the disk, so a move compares the contents before it deletes them.
+    recheck: HashSet<PathBuf>,
     cancelled: bool,
 }
 
@@ -778,7 +787,7 @@ fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Track
     if !settle_room(|| short_of_room(need, sources, dest_dir), ask) {
         return (Outcome { cancelled: true, ..Default::default() }, None);
     }
-    p.jobs = order(std::mem::take(&mut p.jobs));
+    p.jobs = order(std::mem::take(&mut p.jobs), threads > 1);
     let jr = journal_start(kind, rename, tracker.verify_mode(), sources, dest_dir, &p);
     let n = p.jobs.len();
     let out = run_jobs(p, tracker, threads, jr.as_ref().map(|j| (j, (0..n).collect::<Vec<_>>())), Vec::new());
@@ -901,9 +910,10 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
             }
         })
         .collect();
+    let recheck = already.iter().map(|(s, _)| s.clone()).chain(jobs.iter().filter(|j| j.resume).map(|j| j.src.clone())).collect();
     let mut copied = already;
     copied.extend(done_indices.into_iter().filter(|&i| jobs[i].op == Op::Copy).map(|i| (jobs[i].src.clone(), jobs[i].dst.clone())));
-    Outcome { undo, failed, whole: p.whole, copied, src_dirs: p.src_dirs, cancelled }
+    Outcome { undo, failed, whole: p.whole, copied, src_dirs: p.src_dirs, recheck, cancelled }
 }
 
 /// Tells the shell once about each folder a transfer changed: the sources' folders, then the destination. Once per folder, not per
@@ -1009,7 +1019,13 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
         (Verify::Off, Transfer::Move) => Verify::Quick,
         (m, _) => m,
     };
-    let bad = check(&out.copied, mode, tracker);
+    // (the flush comes first: a full check then reads what is on the disk)
+    let mut bad = if kind == Transfer::Move { flush_copies(&out.copied, tracker) } else { Vec::new() };
+    let (again, fresh): (Vec<_>, Vec<_>) = out.copied.iter().cloned().partition(|(s, _)| kind == Transfer::Move && out.recheck.contains(s));
+    bad.extend(check(&fresh, mode, tracker));
+    bad.extend(check(&again, Verify::Full, tracker));
+    bad.sort();
+    bad.dedup();
     if tracker.cancel.load(Ordering::Relaxed) {
         return Ok(false);
     }
@@ -1331,6 +1347,140 @@ fn walk_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         out.push(d);
     }
+}
+
+/// A handle that may flush `p`. A read-only file can't be opened for writing: the mark is taken off for the open and put back.
+fn open_to_flush(p: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let open = || std::fs::OpenOptions::new().write(true).share_mode(7).open(p);
+    let mut r = open();
+    // (a virus scanner looking at the new file)
+    for _ in 0..20 {
+        if !r.as_ref().is_err_and(|e| e.raw_os_error() == Some(32)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        r = open();
+    }
+    if !r.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+        return r;
+    }
+    let attrs = std::fs::symlink_metadata(p)?.file_attributes();
+    if attrs & FILE_ATTRIBUTE_READONLY.0 == 0 {
+        return r;
+    }
+    let w = long_path(p);
+    // SAFETY: `w` is a NUL-terminated path that outlives both calls.
+    unsafe {
+        SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs & !FILE_ATTRIBUTE_READONLY.0)).map_err(std::io::Error::from)?;
+        let r = open();
+        SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs)).map_err(std::io::Error::from)?;
+        r
+    }
+}
+
+/// Writes a file's data and its entry out of Windows' cache without making the drive empty its own; false where the file system
+/// can't (then the file is flushed whole).
+fn flush_no_sync(f: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtFlushBuffersFileEx(file: *mut core::ffi::c_void, flags: u32, params: *const core::ffi::c_void, size: u32, status: *mut [usize; 2]) -> i32;
+    }
+    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+    let mut status = [0usize; 2];
+    // SAFETY: the handle is open for the call, no parameters are passed, and `status` is an IO_STATUS_BLOCK's size.
+    unsafe { NtFlushBuffersFileEx(f.as_raw_handle(), FLUSH_FLAGS_NO_SYNC, std::ptr::null(), 0, &mut status) == 0 }
+}
+
+/// The volume an open file is on.
+fn volume_of(f: &std::fs::File) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut i = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: an open handle and a live structure of the type asked for.
+    unsafe { GetFileInformationByHandle(windows::Win32::Foundation::HANDLE(f.as_raw_handle()), &mut i) }.ok().map(|_| i.dwVolumeSerialNumber)
+}
+
+/// One full flush in `dir`: a new file is made, written and flushed, which writes the volume's log up to here (every earlier copy's
+/// entry with it) and has the drive empty its own cache. The file is gone when this returns.
+fn flush_barrier(dir: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    static N: AtomicUsize = AtomicUsize::new(0);
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let p = dir.join(format!(".veloz-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).attributes(2).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(p)?;
+    f.write_all(b"v")?;
+    f.sync_all()
+}
+
+/// Has the copies of a move written to the disk itself before their sources are deleted; the sources whose copy could not be are
+/// returned and stay. WHY: CopyFile2 returns with the bytes in Windows' cache, which reach the disk seconds later; a power cut in
+/// between left a file of the right size without its contents, and the source was already deleted (Veloz).
+/// A full flush per file makes a spinning disk wait a turn or more each time, so each file is written out without one and a single
+/// full flush per volume ends it. On a network drive, or where that is not possible, each file gets its own.
+fn flush_copies(pairs: &[(PathBuf, PathBuf)], tracker: &Tracker) -> Vec<PathBuf> {
+    let Some((a, b)) = pairs.first() else { return Vec::new() };
+    let t = Instant::now();
+    (tracker.on_progress)(1000, 0, Some(VERIFYING.to_string()));
+    let threads = threads_for(std::slice::from_ref(a), b).min(8);
+    let next = AtomicUsize::new(0);
+    let bad = Mutex::new(Vec::new());
+    // volume → the files that wait for its full flush (one full flush each if that one fails)
+    let waiting: Mutex<HashMap<u32, Vec<usize>>> = Mutex::new(HashMap::new());
+    let failed = |i: usize, e: std::io::Error| {
+        // a file system that knows no flush: nothing more can be done than was done before
+        if matches!(e.raw_os_error(), Some(1 | 50 | 87)) {
+            log::warn!("fastcopy: {} can't be flushed ({e})", pairs[i].1.display());
+        } else {
+            log::warn!("fastcopy: {} was not written to the disk ({e}); its source stays", pairs[i].1.display());
+            bad.lock().unwrap().push(pairs[i].0.clone());
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if tracker.cancel.load(Ordering::Relaxed) || i >= pairs.len() {
+                        return;
+                    }
+                    let dst = &pairs[i].1;
+                    match open_to_flush(dst) {
+                        Ok(f) => match volume_of(&f) {
+                            Some(v) if !crate::drives::is_network_path(dst) && flush_no_sync(&f) => waiting.lock().unwrap().entry(v).or_default().push(i),
+                            _ => {
+                                if let Err(e) = f.sync_all() {
+                                    failed(i, e);
+                                }
+                            }
+                        },
+                        Err(e) => failed(i, e),
+                    }
+                    if i % 64 == 0 {
+                        (tracker.on_progress)(1000, (i * 1000 / pairs.len()) as u32, None);
+                    }
+                }
+            });
+        }
+    });
+    for files in waiting.into_inner().unwrap().into_values() {
+        if tracker.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let dir = pairs[files[0]].1.parent().unwrap_or(Path::new("."));
+        if let Err(e) = flush_barrier(dir) {
+            log::info!("fastcopy: no single flush in {} ({e}), one per file", dir.display());
+            for i in files {
+                if let Err(e) = open_to_flush(&pairs[i].1).and_then(|f| f.sync_all()) {
+                    failed(i, e);
+                }
+            }
+        }
+    }
+    log::info!("fastcopy: {} copies written to the disk in {} ms", pairs.len(), t.elapsed().as_millis());
+    bad.into_inner().unwrap()
 }
 
 /// Sources whose copy doesn't match.
@@ -1691,7 +1841,7 @@ mod tests {
         let mut p = plan(std::slice::from_ref(&src), &dst, false, &Names::new());
         let list: Vec<Conflict> = p.conflicts.iter().map(|c| c.0.clone()).collect();
         p.resolve(&vec![Resolve::Replace; list.len()]);
-        p.jobs = order(std::mem::take(&mut p.jobs));
+        p.jobs = order(std::mem::take(&mut p.jobs), true);
         let jr = journal_start(Transfer::Copy, false, Verify::Full, std::slice::from_ref(&src), &dst, &p).expect("journal");
         for d in &p.dirs {
             let _ = std::fs::create_dir(d);
@@ -2109,6 +2259,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Read-only copies are flushed too and keep their mark, dates stay, nothing extra is left in the folder.
+    #[test]
+    fn flushing_the_copies_changes_nothing_about_them() {
+        let base = base("flush");
+        std::fs::create_dir_all(&base).unwrap();
+        let mut pairs = Vec::new();
+        for (name, bytes) in [("a.txt", 10usize), ("empty.txt", 0), ("read only.txt", 5000), ("big.bin", 3 << 20)] {
+            let (s, d) = (base.join(format!("src {name}")), base.join(name));
+            std::fs::write(&s, vec![7u8; bytes]).unwrap();
+            std::fs::copy(&s, &d).unwrap();
+            pairs.push((s, d));
+        }
+        let ro = &pairs[2].1;
+        let mut perm = std::fs::metadata(ro).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(ro, perm).unwrap();
+        let before: Vec<_> = pairs.iter().map(|(_, d)| std::fs::metadata(d).unwrap().modified().unwrap()).collect();
+        assert!(flush_copies(&pairs, &tracker()).is_empty());
+        let after: Vec<_> = pairs.iter().map(|(_, d)| std::fs::metadata(d).unwrap().modified().unwrap()).collect();
+        assert_eq!(before, after);
+        assert!(std::fs::metadata(ro).unwrap().permissions().readonly(), "still read-only");
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 8, "no file of ours is left");
+        let mut perm = std::fs::metadata(ro).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(ro, perm).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A copy that can't be flushed keeps its source.
+    #[test]
+    fn a_move_keeps_the_source_of_a_copy_that_is_not_on_the_disk() {
+        let base = base("flush-fails");
+        std::fs::create_dir_all(&base).unwrap();
+        let (s, d) = (base.join("src.txt"), base.join("gone.txt"));
+        std::fs::write(&s, b"x").unwrap();
+        assert_eq!(flush_copies(&[(s.clone(), d)], &tracker()), vec![s]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// After a power cut a finished copy can have the right size and date and zeros inside: a resumed move must not delete its source.
+    #[test]
+    fn a_resumed_move_compares_the_contents_of_what_was_copied_before_the_cut() {
+        let base = base("resume-zeros");
+        let (src, dst) = (base.join("src"), base.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        for n in ["good.txt", "zeros.txt"] {
+            std::fs::write(src.join(n), b"contents").unwrap();
+            std::fs::copy(src.join(n), dst.join(n)).unwrap();
+        }
+        let when = std::fs::metadata(src.join("zeros.txt")).unwrap().modified().unwrap();
+        std::fs::write(dst.join("zeros.txt"), [0u8; 8]).unwrap();
+        std::fs::File::options().write(true).open(dst.join("zeros.txt")).unwrap().set_modified(when).unwrap();
+        let pairs: Vec<_> = ["good.txt", "zeros.txt"].iter().map(|n| (src.join(n), dst.join(n))).collect();
+        let t = Arc::new(tracker());
+        let sources: Vec<PathBuf> = pairs.iter().map(|(s, _)| s.clone()).collect();
+        let out = run_jobs(Plan::default(), &t, 1, None, pairs);
+        let e = finish(Transfer::Move, &sources, &dst, &t, out).expect_err("one copy is not good");
+        assert!(e.to_string().contains("zeros.txt"), "{e}");
+        assert!(src.join("zeros.txt").exists(), "the only good copy stays");
+        assert!(!src.join("good.txt").exists(), "the checked one was moved");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn verify_catches_a_changed_copy() {
         let base = base("verify");
@@ -2164,8 +2379,16 @@ mod tests {
     fn order_spreads_small_files_over_folders() {
         let j = |d: &str, f: &str, size: u64| Job { src: PathBuf::from(format!("s/{d}/{f}")), dst: PathBuf::from(format!("d/{d}/{f}")), size, op: Op::Copy, replace: false, resume: false };
         let jobs = vec![j("a", "1", 10), j("a", "2", 10), j("a", "3", 10), j("b", "1", 10), j("b", "2", 10), j("c", "big", 100 << 20)];
-        let order: Vec<String> = order(jobs).iter().map(|j| j.dst.to_string_lossy().replace('\\', "/")).collect();
+        let order: Vec<String> = order(jobs, true).iter().map(|j| j.dst.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(order, ["d/c/big", "d/a/1", "d/b/1", "d/a/2", "d/b/2", "d/a/3"]);
+    }
+
+    #[test]
+    fn one_thread_keeps_each_folder_together() {
+        let j = |d: &str, f: &str, size: u64| Job { src: PathBuf::from(format!("s/{d}/{f}")), dst: PathBuf::from(format!("d/{d}/{f}")), size, op: Op::Copy, replace: false, resume: false };
+        let jobs = vec![j("a", "1", 10), j("a", "2", 10), j("b", "1", 10), j("b", "big", 100 << 20), j("c", "1", 10)];
+        let order: Vec<String> = order(jobs, false).iter().map(|j| j.dst.to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(order, ["d/a/1", "d/a/2", "d/b/1", "d/b/big", "d/c/1"]);
     }
 
     #[test]
@@ -2231,6 +2454,7 @@ mod tests {
             whole: vec![src.join("tree")],
             copied: vec![pair],
             src_dirs: Vec::new(),
+            recheck: HashSet::new(),
             cancelled: false,
         };
         (src, dst, out)
