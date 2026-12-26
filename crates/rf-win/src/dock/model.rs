@@ -293,6 +293,13 @@ pub fn jump_identity(app: &DockApp) -> (Option<String>, Option<PathBuf>) {
     (aumid, exe)
 }
 
+/// The app's name when `program` is this very program: its file keeps the name `rustyfiles.exe`, which is not what it is called (Veloz).
+pub fn own_name(program: &std::path::Path) -> Option<&'static str> {
+    static ME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let me = ME.get_or_init(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().to_lowercase()));
+    (me.as_deref() == Some(program.to_string_lossy().to_lowercase().as_str())).then_some("Veloz")
+}
+
 /// A name for a running app that has no pin to take it from: the program's file name, else the first window's title.
 pub fn fallback_name(tasks: &[Task]) -> String {
     let t = tasks.first();
@@ -301,6 +308,9 @@ pub fn fallback_name(tasks: &[Task]) -> String {
     }
     // (the program the window names to be started again before the window's own: "Steam", not "Steamwebhelper")
     let program = t.and_then(|t| t.relaunch.as_ref().map(|r| &r.program).or(t.exe.as_ref()));
+    if let Some(name) = program.and_then(|p| own_name(p)) {
+        return name.to_string();
+    }
     if let Some(stem) = program.and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()) {
         let mut c = stem.chars();
         return match c.next() {

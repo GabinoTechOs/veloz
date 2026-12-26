@@ -94,6 +94,16 @@ impl OwnPin {
         }
     }
 
+    /// A pin of this program made under its file's name is called by the app's own (Veloz); a name the user gave stays.
+    fn named(mut self) -> OwnPin {
+        if self.name.eq_ignore_ascii_case("rustyfiles")
+            && let Some(name) = self.exe.as_ref().and_then(|e| super::model::own_name(Path::new(e)))
+        {
+            self.name = name.to_string();
+        }
+        self
+    }
+
     /// The program this pin starts, lower case, when it names one.
     fn program(&self) -> Option<String> {
         self.exe.clone().or_else(|| match &self.launch {
@@ -219,12 +229,12 @@ impl PinFile {
         let pins = obj
             .get("pins")
             .and_then(|p| p.as_array())
-            .map(|a| a.iter().filter_map(|e| serde_json::from_value::<OwnPin>(e.clone()).ok()).filter(|p| !p.name.trim().is_empty()).collect())
+            .map(|a| a.iter().filter_map(|e| serde_json::from_value::<OwnPin>(e.clone()).ok()).filter(|p| !p.name.trim().is_empty()).map(OwnPin::named).collect())
             .unwrap_or_default();
         let left = obj
             .get("left")
             .and_then(|p| p.as_array())
-            .map(|a| a.iter().filter_map(|e| serde_json::from_value::<OwnPin>(e.clone()).ok()).filter(|p| !p.name.trim().is_empty()).collect())
+            .map(|a| a.iter().filter_map(|e| serde_json::from_value::<OwnPin>(e.clone()).ok()).filter(|p| !p.name.trim().is_empty()).map(OwnPin::named).collect())
             .unwrap_or_default();
         Some(PinFile {
             version: obj.get("version").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
@@ -832,6 +842,19 @@ mod tests {
         assert!(g.find_left(&running_a).is_none() && !g.is_pinned(&running_a));
         // an older file has no such list
         assert!(PinFile::parse(r#"{"version":1,"seeded":true,"pins":[]}"#).unwrap().left.is_empty());
+    }
+
+    #[test]
+    fn a_pin_of_this_program_is_called_veloz_and_a_chosen_name_or_another_program_keeps_its_own() {
+        let me = std::env::current_exe().unwrap().to_string_lossy().to_lowercase();
+        let mut f = PinFile::default();
+        f.seed(&[
+            pinned("Rustyfiles", None, Some(&me)),
+            pinned("My files", None, Some(&me)),
+            pinned("rustyfiles", None, Some(r"c:\other\rustyfiles.exe")),
+        ]);
+        let names: Vec<String> = PinFile::parse(&f.to_json()).unwrap().pins.into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Veloz", "My files", "rustyfiles"]);
     }
 
     #[test]
