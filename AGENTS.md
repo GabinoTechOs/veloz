@@ -1,5 +1,8 @@
 # For AI coding agents working on rustyfiles
 
+> This is Veloz, a fork of rustyfiles 1.3.4. The text below is the original project's: here, work from this repository's `main` and open
+> issues and pull requests at https://github.com/GabinoTechOs/veloz.
+
 Short rules for a tool that writes code here (and for the person driving it). The human version is
 [CONTRIBUTING.md](CONTRIBUTING.md); where the two differ, this file is the stricter one.
 

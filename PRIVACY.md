@@ -1,5 +1,8 @@
 # Privacy policy
 
+> Veloz is based on rustyfiles, and this is the original policy. In Veloz the updates row does not apply: the updater is off. Its data
+> is in the `data` folder of a portable copy, or in `%APPDATA%\veloz`. The speed test's share link still opens rustyfiles.com.
+
 rustyfiles has no telemetry, no analytics, no crash reporting and no accounts. It does not collect, store or send any information about
 you, your files or how you use it.
 

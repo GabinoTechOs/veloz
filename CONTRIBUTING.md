@@ -1,5 +1,8 @@
 # Contributing to rustyfiles
 
+> This is Veloz, a fork of rustyfiles 1.3.4. The text below is the original project's: here, work from this repository's `main` and open
+> issues and pull requests at https://github.com/GabinoTechOs/veloz.
+
 Thanks for wanting to help! rustyfiles has had pull requests from more than thirty people in its
 first month; here is what makes yours easy to take.
 
