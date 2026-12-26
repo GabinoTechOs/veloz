@@ -4,6 +4,10 @@
 
 Veloz es una versión modificada de **[rustyfiles](https://github.com/gelenmedya/rustyfiles) 1.3.4, creado por Özer Güzel (gelenmedya)**. Casi todo el código viene de ese proyecto; aquí están nuestros cambios. No es un proyecto oficial de rustyfiles ni está respaldado por su autor. Si te resulta útil, [apoya también al original](https://github.com/sponsors/gelenmedya).
 
+## Descargar
+
+**[Descargar Veloz para Windows 11 (x64)](https://github.com/GabinoTechOs/veloz/releases/latest)**: portátil, sin instalación. Descomprime el ZIP en una carpeta fija y abre `current\rustyfiles.exe`. Como no está firmado, Windows puede avisar de que el editor es desconocido; en la página de descarga está el SHA-256 para comprobar el archivo.
+
 ## 4,7 veces más rápido que rustyfiles copiando archivos pequeños en un disco duro
 
 Copiar 20.000 archivos de 4 KB, en 200 carpetas, dentro del mismo disco duro mecánico:
@@ -66,4 +70,4 @@ Veloz is a modified version of **[rustyfiles](https://github.com/gelenmedya/rust
 
 Changes: moves between drives delete the sources only after the copies are written to the disk, and a resumed move compares contents; single-threaded copies go folder by folder, **4.7× faster on a hard disk** (20,000 files of 4 KB on the same drive: 67.0 s with rustyfiles, 14.3 s with Veloz, medians of 3 runs on one PC; no difference expected on SSDs, not measured); copies are checked by size and date by default; upstream auto-updates are off; start-up follows a moved folder; own name, icon and data folder.
 
-Build with the command above. MIT licensed, like the original.
+[Download the portable build](https://github.com/GabinoTechOs/veloz/releases/latest) (unsigned) or build it with the command above. MIT licensed, like the original.
